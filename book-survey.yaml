@@ -1,0 +1,86 @@
+
+AWSTemplateFormatVersion: '2010-09-09'
+Description: Simple EC2 stack for Book Survey (SSM AMI + optional EIP)
+
+Parameters:
+  AmiId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp2
+    Description: "SSM parameter for Ubuntu 24.04 AMI (recommended). Override if needed."
+  KeyName:
+    Type: AWS::EC2::KeyPair::KeyName
+    Description: Name of an existing EC2 KeyPair
+  SSHLocation:
+    Type: String
+    Default: 0.0.0.0/0
+    Description: SSH access CIDR (change to your IP for better security)
+  InstanceType:
+    Type: String
+    Default: t3.micro
+  AllocateElasticIP:
+    Type: String
+    AllowedValues: ["true","false"]
+    Default: "false"
+
+Resources:
+  WebSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: Enable HTTP and SSH
+      SecurityGroupIngress:
+        - IpProtocol: tcp
+          FromPort: 22
+          ToPort: 22
+          CidrIp: !Ref SSHLocation
+        - IpProtocol: tcp
+          FromPort: 80
+          ToPort: 80
+          CidrIp: 0.0.0.0/0
+
+  WebServerInstance:
+    Type: AWS::EC2::Instance
+    Properties:
+      InstanceType: !Ref InstanceType
+      KeyName: !Ref KeyName
+      SecurityGroupIds:
+        - !Ref WebSecurityGroup
+      ImageId: !Ref AmiId
+      Tags:
+        - Key: Name
+          Value: book-survey-web
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          export DEBIAN_FRONTEND=noninteractive
+          apt-get update -y
+          apt-get install -y apache2 php libapache2-mod-php
+          sed -i 's/AllowOverride None/AllowOverride All/' /etc/apache2/apache2.conf
+          systemctl enable apache2
+          systemctl start apache2
+          mkdir -p /var/www/html
+          chmod -R 755 /var/www/html
+
+  # Optional Elastic IP: create + associate only if AllocateElasticIP == "true"
+  WebEIP:
+    Type: AWS::EC2::EIP
+    Condition: CreateEIP
+    Properties:
+      Domain: vpc
+
+  WebEIPAssoc:
+    Type: AWS::EC2::EIPAssociation
+    Condition: CreateEIP
+    Properties:
+      AllocationId: !GetAtt WebEIP.AllocationId
+      InstanceId: !Ref WebServerInstance
+
+Conditions:
+  CreateEIP: !Equals [ !Ref AllocateElasticIP, "true" ]
+
+Outputs:
+  PublicIP:
+    Description: Public IP of the web server (or EIP if allocated)
+    Value: !If
+      - CreateEIP
+      - !Ref WebEIP
+      - !GetAtt WebServerInstance.PublicIp
